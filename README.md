@@ -28,7 +28,9 @@ PDF textová vrstva (Lidl/Kaufland) byla vyzkoušena a je nepoužitelná – cen
 ```bash
 pip install -r requirements.txt
 export VISION_API_KEY=sk-or-...          # OpenRouter (nebo jiný OpenAI-kompatibilní endpoint)
-export VISION_MODEL=google/gemini-2.5-flash
+# VISION_MODEL nepovinné: výchozí řetěz google/gemini-3.5-flash-lite → 3.1-flash-lite → 3-flash-preview.
+# Jde zadat i vlastní řetěz oddělený čárkou. Model, který OpenRouter vyřadí (404), se přeskočí;
+# když nejde žádný, běh skončí kódem 2 a workflow pošle chybový e-mail (job „alarm“).
 
 python -m pipeline verify                # suchý test všech zdrojů, nic neukládá
 python -m pipeline run                   # bez modelu: Dino + Lidl non-food
@@ -116,7 +118,8 @@ free tier Gemini API (klíč z aistudio.google.com):
 ```bash
 export VISION_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
 export VISION_API_KEY=AIza...
-export VISION_MODEL=gemini-2.5-flash        # nebo gemini-2.5-flash-lite (vyšší denní limit)
+export VISION_MODEL=gemini-3.5-flash-lite   # aktuální model podle nabídky Gemini API
+export VISION_FALLBACK_MODELS=""             # záložní modely OpenRouteru tady nedávají smysl
 python -m pipeline run --vision --max-pages 200
 ```
 

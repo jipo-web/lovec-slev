@@ -108,8 +108,12 @@ def connect(path: Path = DB_PATH) -> Iterator[sqlite3.Connection]:
 
 def upsert_leaflet(con: sqlite3.Connection, lf: Leaflet, status: str | None = None) -> bool:
     """Insert a leaflet; returns True if it was new. Existing rows keep their status."""
-    row = con.execute("SELECT status FROM leaflets WHERE id=?", (lf.id,)).fetchone()
+    row = con.execute("SELECT status, is_food FROM leaflets WHERE id=?", (lf.id,)).fetchone()
     if row:
+        if lf.is_food and not row["is_food"]:  # newly recognised as food: read it after all
+            con.execute("UPDATE leaflets SET is_food=1, status=CASE WHEN status='extracted' AND NOT EXISTS "
+                        "(SELECT 1 FROM pages WHERE leaflet_id=?) THEN 'fetched' ELSE status END WHERE id=?",
+                        (lf.id, lf.id))
         con.execute(
             "UPDATE leaflets SET title=?, valid_from=?, valid_to=?, pdf_url=COALESCE(?, pdf_url), "
             "page_image_urls=?, pages=?, extra=? WHERE id=?",

@@ -14,12 +14,10 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
-import time
 from datetime import date
 
-import httpx
-
-from .config import VISION_API_KEY, VISION_BASE_URL, VISION_MODEL
+from . import llm
+from .config import VISION_API_KEY
 
 BATCH = 80
 MAX_NAMES_PER_RUN = 3000
@@ -42,24 +40,9 @@ CREATE TABLE IF NOT EXISTS translations (
 """
 
 
-def _call(names: list[str], model: str) -> list[str] | None:
-    body = {
-        "model": model,
-        "temperature": 0,
-        "response_format": {"type": "json_object"},
-        "messages": [{"role": "user", "content": PROMPT + json.dumps(names, ensure_ascii=False)}],
-    }
-    headers = {"Authorization": f"Bearer {VISION_API_KEY}", "HTTP-Referer": "https://github.com/jipo-web/lovec-slev",
-               "X-Title": "lovec-slev"}
-    for attempt in range(4):
-        r = httpx.post(f"{VISION_BASE_URL}/chat/completions", headers=headers, json=body, timeout=120)
-        if r.status_code == 429 and attempt < 3:
-            time.sleep(min(float(r.headers.get("retry-after") or 20 * (attempt + 1)), 90))
-            continue
-        break
-    r.raise_for_status()
-    content = r.json()["choices"][0]["message"]["content"]
-    content = content.strip().removeprefix("```json").removesuffix("```").strip()
+def _call(names: list[str], model: str | None) -> list[str] | None:
+    content = llm.strip_fence(llm.chat([{"role": "user", "content": PROMPT + json.dumps(names, ensure_ascii=False)}],
+                                       model=model))
     out = json.loads(content).get("t")
     if not isinstance(out, list) or len(out) != len(names) or not all(isinstance(x, str) for x in out):
         return None  # misaligned answer – better no translation than a wrong one
@@ -77,7 +60,6 @@ def apply_cached(con: sqlite3.Connection) -> int:
 def translate_names(con: sqlite3.Connection, model: str | None = None) -> int:
     """Translate missing names (current offers only). Returns the number of offers updated."""
     con.executescript(_SCHEMA)
-    model = model or VISION_MODEL
     if not VISION_API_KEY:
         print("translate: no API key, using cached translations only", file=sys.stderr)
         return apply_cached(con)

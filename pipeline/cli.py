@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import date
 from pathlib import Path
 
 from . import db as dbm
+from . import llm
 from . import dates as offer_dates
 from .build import build
 from .config import CACHE_DIR, LOCATE_MAX_PAGES_PER_RUN, VISION_MAX_PAGES_PER_RUN
@@ -142,8 +144,6 @@ def cmd_locate(con, limit_pages: int = LOCATE_MAX_PAGES_PER_RUN) -> int:
     """Ask the model for precise product tiles on every current page that has
     offers and no entry in page_boxes yet – or an entry from before the product
     photo boxes existed (no "photo" key). Returns the number of pages done."""
-    from .extract.vision import VISION_MODEL
-
     boxes.ensure_schema(con)
     today = date.today().isoformat()
     rows = con.execute(
@@ -180,12 +180,15 @@ def cmd_locate(con, limit_pages: int = LOCATE_MAX_PAGES_PER_RUN) -> int:
         try:
             download(url, img)
             found = boxes.locate(img, products)
+        except llm.LLMUnavailable as e:
+            print(f"locate stopped: {e}", file=sys.stderr)
+            break
         except Exception as e:
             print(f"[{lf.store}] locate failed p{page_no}: {e}", file=sys.stderr)
             continue
         stored = {str(i - 1): {"name": raws[i - 1]["name"], **b} for i, b in found.items()}
         con.execute("INSERT OR REPLACE INTO page_boxes (leaflet_id, page_no, boxes_json, model) VALUES (?,?,?,?)",
-                    (lid, page_no, json.dumps(stored, ensure_ascii=False), VISION_MODEL))
+                    (lid, page_no, json.dumps(stored, ensure_ascii=False), llm.current_model()))
         con.commit()
         done += 1
     return done
@@ -195,7 +198,6 @@ def cmd_dates(con, limit_pages: int = VISION_MAX_PAGES_PER_RUN) -> int:
     """Read the date banners of every current page that has offers and no
     entry in page_dates yet. Returns the number of pages processed."""
     from .extract.page_dates import extract_dates
-    from .extract.vision import VISION_MODEL
 
     offer_dates.ensure_schema(con)
     today = date.today().isoformat()
@@ -220,11 +222,14 @@ def cmd_dates(con, limit_pages: int = VISION_MAX_PAGES_PER_RUN) -> int:
         try:
             download(url, img)
             regions = extract_dates(img)
+        except llm.LLMUnavailable as e:
+            print(f"dates stopped: {e}", file=sys.stderr)
+            break
         except Exception as e:
             print(f"[{lf.store}] dates failed p{page_no}: {e}", file=sys.stderr)
             continue
         con.execute("INSERT OR REPLACE INTO page_dates (leaflet_id, page_no, regions_json, model) VALUES (?,?,?,?)",
-                    (lid, page_no, json.dumps(regions, ensure_ascii=False), VISION_MODEL))
+                    (lid, page_no, json.dumps(regions, ensure_ascii=False), llm.current_model()))
         con.commit()
         done += 1
     return done
@@ -255,12 +260,18 @@ def _vision_pages(con, lf: Leaflet, rate: float, budget: int) -> tuple[int, int,
         if budget - used <= 0:
             complete = False
             break
+        if llm.STATUS["unavailable"]:
+            complete = False
+            break
         # Keep the list position as page number when free, else append (a page was inserted).
         page_no = idx if idx not in used_nos else max(used_nos | {len(lf.page_image_urls)}) + 1
         png = _image_cache(lf, url)
         try:
             download(url, png)
             raws, _ = vision.extract_image(png)
+        except llm.LLMUnavailable:
+            complete = False
+            break
         except Exception as e:
             print(f"[{lf.store}] vision failed p{idx}: {e}", file=sys.stderr)
             complete = False
@@ -272,11 +283,48 @@ def _vision_pages(con, lf: Leaflet, rate: float, budget: int) -> tuple[int, int,
     return total, used, complete
 
 
+def _extraction_order(leaflets: list[Leaflet], today: date) -> list[Leaflet]:
+    """Leaflets valid today first (newest first), then upcoming ones by start
+    date, expired ones last, so a limited vision budget goes where shoppers look."""
+    def key(lf: Leaflet):
+        if lf.valid_to < today:
+            return (2, 0)
+        if lf.valid_from <= today:
+            return (0, -lf.valid_from.toordinal())
+        return (1, lf.valid_from.toordinal())
+    return sorted(leaflets, key=key)
+
+
+def _report_model_health(used_vision: bool) -> int:
+    """Print a summary of model calls; returns 2 if the model was unusable."""
+    st = llm.STATUS
+    if not used_vision or (st["ok"] == 0 and st["failed"] == 0 and not st["unavailable"]):
+        return 0
+    print(f"model calls: {st['ok']} ok, {st['failed']} failed, models used: {', '.join(st['used_models']) or '-'}"
+          + (f", unavailable: {', '.join(st['dead_models'])}" if st["dead_models"] else ""))
+    broken = bool(st["unavailable"]) or (st["ok"] == 0 and st["failed"] > 0)
+    if broken:
+        msg = (f"Vision model unusable – leaflets were not read. {st['unavailable'] or ''} "
+               f"Chain: {', '.join(llm.model_chain())}. Set the repository variable VISION_MODEL to a model "
+               "that OpenRouter still serves.")
+        print(f"::error title=Vision model unusable::{msg}")
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as f:
+                f.write(f"## ⚠️ {msg}\n")
+        return 2
+    if st["dead_models"]:
+        print(f"::warning title=Vision model retired::{', '.join(st['dead_models'])} no longer served, "
+              f"used {', '.join(st['used_models'])} instead. Update VISION_MODEL.")
+    return 0
+
+
 def cmd_extract(con, use_vision: bool = False, limit_pages: int = VISION_MAX_PAGES_PER_RUN,
                 text_layer_only: bool = False) -> None:
     rate = czk_per_pln(con)
     vision_budget = limit_pages
-    for lf in dbm.leaflets_by_status(con, "fetched"):
+    today = date.today()
+    for lf in _extraction_order(dbm.leaflets_by_status(con, "fetched"), today):
         if not lf.is_food:
             dbm.set_status(con, lf.id, "extracted")
             continue
@@ -296,6 +344,8 @@ def cmd_extract(con, use_vision: bool = False, limit_pages: int = VISION_MAX_PAG
                     for page_no, raws in text_layer.extract_pdf(row["pdf_path"]).items():
                         total += len(_normalize_page(con, lf, page_no, raws, PageSource.text_layer, rate))
             elif use_vision:
+                if lf.valid_to < today:  # over before it was read – not worth the model calls
+                    continue
                 n, used, complete = _vision_pages(con, lf, rate, vision_budget)
                 total += n
                 vision_budget -= used
@@ -395,6 +445,9 @@ def main(argv: list[str] | None = None) -> None:
             print("crops", make_crops(con))
         if a.command in ("build", "run"):
             print("built", build(con, czk_per_pln(con)))
+    code = _report_model_health(a.vision or a.command in ("locate", "dates", "translate"))
+    if code:
+        sys.exit(code)
 
 
 if __name__ == "__main__":

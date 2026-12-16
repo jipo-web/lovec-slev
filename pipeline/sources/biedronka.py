@@ -25,7 +25,7 @@ _DATE_RE = re.compile(r"(?:od-|-)(\d{1,2})-(\d{1,2})(?:-(\d{4}))?(?:-|$)")
 _TITLE_RE = re.compile(r"<title>([^<]*?)\s*-\s*Gazetka", re.I)
 
 # Food leaflets we extract offers from. Everything else is listed only.
-FOOD_SLUG_HINTS = ("codziennie-niskie-ceny", "hity-i-inspiracje", "oferta", "spozywcz", "gang", "weekend")
+FOOD_SLUG_HINTS = ("codziennie-niskie-ceny", "hity-i-inspiracje", "oferta", "spozywcz", "gang", "weekend", "festiwal")
 
 
 def _dates_from_slug(slug: str, today: date) -> tuple[date, date, bool]:

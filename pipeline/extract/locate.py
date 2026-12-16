@@ -12,12 +12,9 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-import time
 from pathlib import Path
 
-import httpx
-
-from ..config import VISION_API_KEY, VISION_BASE_URL, VISION_MODEL
+from .. import llm
 from .vision import _encode_image, box_2d_to_bbox
 
 PROMPT = """To jest strona polskiej gazetki promocyjnej. Poniżej lista produktów, które są na tej stronie.
@@ -132,25 +129,9 @@ def plausible_tile(b: list[float]) -> bool:
     return 0.05 <= w <= 1.0 and 0.04 <= h <= 1.0 and w * h <= 0.7
 
 
-def locate(path: Path, products: list[dict], *, model: str = VISION_MODEL) -> dict[int, dict]:
-    if not VISION_API_KEY:
-        raise RuntimeError("VISION_API_KEY / OPENROUTER_API_KEY is not set")
-    body = {
-        "model": model,
-        "temperature": 0,
-        "response_format": {"type": "json_object"},
-        "messages": [{"role": "user", "content": [
-            {"type": "text", "text": build_prompt(products)},
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_encode_image(path)}"}},
-        ]}],
-    }
-    headers = {"Authorization": f"Bearer {VISION_API_KEY}", "HTTP-Referer": "https://github.com/jipo-web/lovec-slev",
-               "X-Title": "lovec-slev"}
-    for attempt in range(4):
-        r = httpx.post(f"{VISION_BASE_URL}/chat/completions", headers=headers, json=body, timeout=120)
-        if r.status_code == 429 and attempt < 3:
-            time.sleep(min(float(r.headers.get("retry-after") or 20 * (attempt + 1)), 90))
-            continue
-        break
-    r.raise_for_status()
-    return parse_boxes(r.json()["choices"][0]["message"]["content"], {p["id"] for p in products})
+def locate(path: Path, products: list[dict], *, model: str | None = None) -> dict[int, dict]:
+    content = llm.chat([{"role": "user", "content": [
+        {"type": "text", "text": build_prompt(products)},
+        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_encode_image(path)}"}},
+    ]}], model=model)
+    return parse_boxes(content, {p["id"] for p in products})

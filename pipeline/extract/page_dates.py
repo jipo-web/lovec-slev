@@ -7,12 +7,9 @@ from __future__ import annotations
 
 import json
 import re
-import time
 from pathlib import Path
 
-import httpx
-
-from ..config import VISION_API_KEY, VISION_BASE_URL, VISION_MODEL
+from .. import llm
 from .vision import _encode_image, box_2d_to_bbox
 
 PROMPT = """To jest strona polskiej gazetki promocyjnej.
@@ -28,29 +25,12 @@ Jeśli na stronie nie ma żadnego takiego napisu, zwróć pustą listę.
 Odpowiedz wyłącznie JSON: {"dates": [{"valid_text": "...", "box_2d": [0, 0, 1000, 1000]}]}"""
 
 
-def extract_dates(path: Path, *, model: str = VISION_MODEL) -> list[dict]:
+def extract_dates(path: Path, *, model: str | None = None) -> list[dict]:
     """[{"valid_text": str, "bbox": [x0, y0, x1, y1] | None}] for one page image."""
-    if not VISION_API_KEY:
-        raise RuntimeError("VISION_API_KEY / OPENROUTER_API_KEY is not set")
-    body = {
-        "model": model,
-        "temperature": 0,
-        "response_format": {"type": "json_object"},
-        "messages": [{"role": "user", "content": [
-            {"type": "text", "text": PROMPT},
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_encode_image(path)}"}},
-        ]}],
-    }
-    headers = {"Authorization": f"Bearer {VISION_API_KEY}", "HTTP-Referer": "https://github.com/jipo-web/lovec-slev",
-               "X-Title": "lovec-slev"}
-    for attempt in range(4):
-        r = httpx.post(f"{VISION_BASE_URL}/chat/completions", headers=headers, json=body, timeout=120)
-        if r.status_code == 429 and attempt < 3:
-            time.sleep(min(float(r.headers.get("retry-after") or 20 * (attempt + 1)), 90))
-            continue
-        break
-    r.raise_for_status()
-    content = r.json()["choices"][0]["message"]["content"]
+    content = llm.chat([{"role": "user", "content": [
+        {"type": "text", "text": PROMPT},
+        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_encode_image(path)}"}},
+    ]}], model=model)
     return parse_answer(content)
 
 

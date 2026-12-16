@@ -30,7 +30,11 @@ SCHWARZ_API = "https://endpoints.leaflets.schwarz/v4"
 # endpoint works: set VISION_BASE_URL / VISION_API_KEY / VISION_MODEL.
 VISION_BASE_URL = os.environ.get("VISION_BASE_URL", "https://openrouter.ai/api/v1")
 VISION_API_KEY = os.environ.get("VISION_API_KEY") or os.environ.get("OPENROUTER_API_KEY", "")
-VISION_MODEL = os.environ.get("VISION_MODEL", "google/gemini-2.5-flash")
+# One model or a comma-separated chain; fallbacks are tried when a model is
+# retired (OpenRouter dropped google/gemini-2.5-flash in December 2026).
+VISION_MODEL = os.environ.get("VISION_MODEL") or "google/gemini-3.5-flash-lite"
+VISION_FALLBACK_MODELS = os.environ.get(
+    "VISION_FALLBACK_MODELS", "google/gemini-3.1-flash-lite,google/gemini-3-flash-preview")
 VISION_MAX_WIDTH = 1200  # px; page images are downscaled before upload
 VISION_MAX_PAGES_PER_RUN = int(os.environ.get("VISION_MAX_PAGES_PER_RUN", "300"))
 LOCATE_MAX_PAGES_PER_RUN = int(os.environ.get("LOCATE_MAX_PAGES_PER_RUN", "400"))

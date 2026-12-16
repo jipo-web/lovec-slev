@@ -8,13 +8,12 @@ from __future__ import annotations
 import base64
 import io
 import json
-import time
 from pathlib import Path
 
-import httpx
 from PIL import Image
 
-from ..config import VISION_API_KEY, VISION_BASE_URL, VISION_MAX_WIDTH, VISION_MODEL
+from .. import llm
+from ..config import VISION_MAX_WIDTH
 from ..models import CATEGORIES, RawOffer
 
 PROMPT = """Jesteś asystentem do odczytu gazetek promocyjnych polskich sklepów.
@@ -44,38 +43,14 @@ def _encode_image(path: Path) -> str:
     return base64.b64encode(buf.getvalue()).decode()
 
 
-def extract_image(path: Path, *, model: str = VISION_MODEL) -> tuple[list[RawOffer], dict]:
+def extract_image(path: Path, *, model: str | None = None) -> tuple[list[RawOffer], dict]:
     """Returns (offers, raw response json). Raises on HTTP/parse errors."""
-    if not VISION_API_KEY:
-        raise RuntimeError("VISION_API_KEY / OPENROUTER_API_KEY is not set")
-    body = {
-        "model": model,
-        "temperature": 0,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": PROMPT},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_encode_image(path)}"}},
-                ],
-            }
-        ],
-    }
-    headers = {"Authorization": f"Bearer {VISION_API_KEY}", "HTTP-Referer": "https://github.com/jipo-web/lovec-slev",
-               "X-Title": "lovec-slev"}
-    for attempt in range(4):  # free tiers answer 429 on per-minute limits – wait and retry
-        r = httpx.post(f"{VISION_BASE_URL}/chat/completions", headers=headers, json=body, timeout=120)
-        if r.status_code == 429 and attempt < 3:
-            wait = float(r.headers.get("retry-after") or 20 * (attempt + 1))
-            time.sleep(min(wait, 90))
-            continue
-        break
-    r.raise_for_status()
-    data = r.json()
-    content = data["choices"][0]["message"]["content"]
-    content = content.strip().removeprefix("```json").removesuffix("```").strip()
-    parsed = json.loads(content)
+    content = llm.chat([{"role": "user", "content": [
+        {"type": "text", "text": PROMPT},
+        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_encode_image(path)}"}},
+    ]}], model=model)
+    data = {"model": llm.current_model()}
+    parsed = json.loads(llm.strip_fence(content))
     offers = []
     for o in parsed.get("offers", []):
         try:

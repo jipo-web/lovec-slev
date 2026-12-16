@@ -32,6 +32,8 @@ jobs:
   pipeline:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    outputs:
+      vision_broken: ${{ steps.run.outputs.vision_broken }}
     steps:
       - uses: actions/checkout@v4
 
@@ -65,9 +67,10 @@ jobs:
           restore-keys: media-
 
       - name: Run pipeline
+        id: run
         env:
           VISION_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          VISION_MODEL: ${{ vars.VISION_MODEL || 'google/gemini-2.5-flash' }}
+          VISION_MODEL: ${{ vars.VISION_MODEL }}   # empty = default chain in pipeline/config.py
           VISION_BASE_URL: ${{ vars.VISION_BASE_URL || 'https://openrouter.ai/api/v1' }}
           VISION_MAX_PAGES_PER_RUN: ${{ vars.VISION_MAX_PAGES_PER_RUN || '400' }}
           LOCATE_MAX_PAGES_PER_RUN: ${{ inputs.locate_pages || vars.LOCATE_MAX_PAGES_PER_RUN || '400' }}
@@ -75,11 +78,18 @@ jobs:
           KAUFLAND_REGION_CODE: ${{ vars.KAUFLAND_REGION_CODE || '0' }}
           USE_VISION: ${{ github.event_name == 'schedule' || inputs.vision }}
         run: |
+          # Exit code 2 = the vision model was unusable. The data is still saved and
+          # deployed; the 'alarm' job then fails the workflow so GitHub sends an email.
+          set +e
           if [ "$USE_VISION" = "true" ] && [ -n "$VISION_API_KEY" ]; then
             python -m pipeline run --vision
           else
             python -m pipeline run
           fi
+          code=$?
+          set -e
+          if [ "$code" = "2" ]; then echo "vision_broken=1" >> "$GITHUB_OUTPUT"; exit 0; fi
+          exit $code
 
       - name: Save database to the 'data' branch (no history)
         env:
@@ -175,3 +185,14 @@ jobs:
           port: ${{ vars.FTP_PORT || '21' }}
           local-dir: ./dist/
           server-dir: ${{ vars.FTP_SERVER_DIR || './www/' }}
+
+  # Fails the workflow (→ email from GitHub) when no leaflet page could be read
+  # because the vision model was unusable (retired model, no credit, bad key).
+  alarm:
+    needs: pipeline
+    if: ${{ needs.pipeline.outputs.vision_broken == '1' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "::error::The vision model was unusable in this run – new leaflets were not read. See the 'Run pipeline' log."
+          exit 1
